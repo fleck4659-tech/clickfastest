@@ -246,17 +246,20 @@ if(room){
 </script>
 <style>.lanes section.theirs{opacity:.55}.theirs button{pointer-events:none}.side{font-weight:800}</style>
 <script>
-const me=room?1:0,baseDraw=draw;
+let me=room?1:-1;const baseDraw=draw;
 draw=function(w){
  baseDraw(w);
  [...$("lanes").children].forEach((lane,i)=>{
   let tag=lane.querySelector(".side");
   if(!tag){tag=document.createElement("div");tag.className="side";lane.prepend(tag)}
-  tag.textContent=i===me?"YOUR side":"Other player's side";
+  tag.textContent=i===me?"YOUR side":me<0?"Player "+(i+1)+" side":"Other player's side";
   lane.classList.toggle("theirs",i!==me);
   $("pad"+i).textContent=i===me?"CLICK!":"Their mouse";
+  if(me<0)$("msg").textContent="Starting a game? Press Invite a friend. Joining one? Open the invite link your friend sent, not this page.";
   if(i!==me)$("ok"+i).textContent=S.p[i].ok?"They are OK ✓":"Not OK yet";
  });
 };
-mode(true);$("s"+me).onclick();$("seatRow").hidden=true;
+mode(true);$("seatRow").hidden=true;
+if(room)$("s1").onclick();
+$("invite").addEventListener("click",()=>{me=0;$("s0").onclick()});
 </script>
