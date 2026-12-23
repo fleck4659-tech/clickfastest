@@ -244,3 +244,19 @@ if(room){
  peer.on("error",()=>say("Could not join. Ask for a new link and keep both pages open."));
 }
 </script>
+<style>.lanes section.theirs{opacity:.55}.theirs button{pointer-events:none}.side{font-weight:800}</style>
+<script>
+const me=room?1:0,baseDraw=draw;
+draw=function(w){
+ baseDraw(w);
+ [...$("lanes").children].forEach((lane,i)=>{
+  let tag=lane.querySelector(".side");
+  if(!tag){tag=document.createElement("div");tag.className="side";lane.prepend(tag)}
+  tag.textContent=i===me?"YOUR side":"Other player's side";
+  lane.classList.toggle("theirs",i!==me);
+  $("pad"+i).textContent=i===me?"CLICK!":"Their mouse";
+  if(i!==me)$("ok"+i).textContent=S.p[i].ok?"They are OK ✓":"Not OK yet";
+ });
+};
+mode(true);$("s"+me).onclick();$("seatRow").hidden=true;
+</script>
