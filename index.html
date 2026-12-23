@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{margin:0}</style>
+<title>Zoint Click Clash</title>
+<meta name="claude:search" content="A two player clicking race. Pick names, mouse colors and a 1 to 5 minute timer, chat, agree to the rules, and earn Zoints. Play on two devices or take turns on one computer.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link href="https://fonts.googleapis.com/css2?family=Lilita+One&family=Nunito:wght@500;800&display=swap" rel="stylesheet">
+<style>
+/* two player lanes facing each other, settings above, chat below */
+:root{--bg:#e8f1ff;--panel:#fff;--fg:#14213d;--mute:#56627f;--line:#c3d2ee;--accent:#ffc21c}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f1730;--panel:#1a2445;--fg:#eef2ff;--mute:#a5b0d0;--line:#34416b;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0f1730;--panel:#1a2445;--fg:#eef2ff;--mute:#a5b0d0;--line:#34416b;color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font:500 16px/1.45 Nunito,system-ui,sans-serif}
+main{max-width:780px;margin:auto;padding-block:20px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));display:grid;gap:14px}
+h1,h2,.big{font-family:"Lilita One",system-ui,sans-serif;font-weight:400;margin:0}
+h1{font-size:2.4rem}h2{font-size:1.2rem}
+section{background:var(--panel);border:2px solid var(--line);border-radius:14px;padding:14px;display:grid;gap:10px;min-width:0}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.lanes{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}
+button,input,select{font:800 1rem Nunito,system-ui,sans-serif;border-radius:10px;border:2px solid var(--line);background:var(--panel);color:var(--fg);padding:9px 14px}
+input{min-width:0;max-width:100%}
+input[type=color]{width:56px;height:42px;padding:3px}
+button{cursor:pointer}button:disabled{opacity:.45;cursor:default}
+button[aria-pressed=true],.go{background:var(--accent);border-color:var(--accent);color:#14213d}
+.pad{height:190px;font-size:1.6rem;touch-action:manipulation;user-select:none;border-width:6px}
+.pad:active:not(:disabled){transform:scale(.97)}
+.big{font-size:3rem;text-align:center;font-variant-numeric:tabular-nums}
+.mute{color:var(--mute);font-size:.9rem}
+[hidden]{display:none!important}
+svg{width:56px;height:70px;flex:none}
+#log{max-height:180px;overflow:auto;display:grid;gap:4px;overflow-wrap:anywhere}
+</style>
+<main>
+<header><h1>Zoint Click Clash</h1><div class="mute">Who can click faster?</div></header>
+<section>
+ <div class="row"><button id="mLocal" aria-pressed="true">Same computer (take turns)</button><button id="mOnline" aria-pressed="false" disabled>Two devices</button></div>
+ <div class="row" id="seatRow" hidden>I am: <button id="s0">Player 1</button><button id="s1">Player 2</button></div>
+ <div class="row"><label for="time">Time</label><select id="time"><option value="1">1 minute</option><option value="2">2 minutes</option><option value="3">3 minutes</option><option value="4">4 minutes</option><option value="5">5 minutes</option></select></div>
+</section>
+<div class="big" id="clock" aria-live="off">1:00</div>
+<div id="msg" class="row" role="status" style="justify-content:center;text-align:center"></div>
+<div class="lanes" id="lanes"></div>
+<div class="row" style="justify-content:center"><button id="reset" hidden>Stop and reset</button></div>
+<section><h2>Talk</h2><div id="log"></div>
+ <form class="row" id="chat"><select id="who" aria-label="Who is talking"><option value="0">Player 1</option><option value="1">Player 2</option></select><input id="text" maxlength="400" placeholder="Ask or answer (30 words)" aria-label="Message" style="flex:1"><button>Send</button><span class="mute" id="words" style="width:100%">30 words left</span></form>
+</section>
+<section><h2>What Zoints do</h2><div>Winner gets 10 Zoints per minute played. The other player gets 4 per minute. A tie gives 7 each.</div><div>Zoints unlock mouse upgrades: <b>Gold mouse</b> at 30, <b>Rainbow mouse</b> at 100, <b>Crown</b> at 200. You keep your Zoints.</div></section>
+</main>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+// shared data kept on both devices and sent straight to the other player
+const store=new Map(),subs=[];let conn=null;
+try{for(const [k,v] of JSON.parse(localStorage.getItem("clashShared"))||[])store.set(k,v)}catch{}
+const docsIn=c=>[...store].filter(([k])=>k.startsWith(c+"/")).map(([k,v])=>({id:k.slice(c.length+1),data:()=>v}));
+const tell=path=>setTimeout(()=>subs.forEach(s=>{if(s.path===path)s.fn({exists:store.has(path),data:()=>store.get(path)});else if(path.startsWith(s.path+"/")){let d=docsIn(s.path);if(s.by)d.sort((a,b)=>b.data()[s.by]-a.data()[s.by]);s.fn({docs:d.slice(0,s.max)})}}));
+function put(path,data,remote){
+ if(remote&&path==="game/now"&&data.state==="running"){const old=store.get(path);data={...data,startAt:old&&old.round===data.round?old.startAt:Date.now()}}
+ store.set(path,data);
+ if(path.startsWith("wallet/"))try{localStorage.setItem("clashShared",JSON.stringify([...store].filter(([k])=>k.startsWith("wallet/"))))}catch{}
+ tell(path);
+ if(!remote&&conn?.open)conn.send({path,data});
+}
+const ref=(path,by,max)=>({set:async d=>put(path,{...d}),doc:id=>ref(path+"/"+id),orderBy:f=>ref(path,f,max),limit:n=>ref(path,by,n),
+ onSnapshot:fn=>{subs.push({path,fn,by,max});[...store.keys()].forEach(tell)}});
+window.claude={use:async()=>({doc:p=>ref(p),collection:p=>ref(p)})};
+</script>
+<script>
+const $=id=>document.getElementById(id);
+const mouse=(i)=>`<svg viewBox="0 0 56 70" aria-hidden="true"><defs><linearGradient id="rb${i}" x2="1" y2="1"><stop stop-color="#f43"/><stop offset=".35" stop-color="#fd2"/><stop offset=".65" stop-color="#2c7"/><stop offset="1" stop-color="#75f"/></linearGradient></defs><path id="crown${i}" d="M14 12 12 0l9 6 7-6 7 6 9-6-2 12z" fill="#ffc21c"/><rect id="body${i}" x="8" y="14" width="40" height="54" rx="20" stroke="currentColor" stroke-width="3"/><path d="M28 16v18M10 36h36" stroke="currentColor" stroke-width="2" fill="none"/></svg>`;
+const fresh=(n,c)=>({name:n,color:c,ok:false,clicks:0,done:false,round:0});
+let local={p:[fresh("Player 1","#2f7bff"),fresh("Zane","#ff5a4f")],game:{minutes:1,round:0,state:"setup",turn:0},wallet:{},chat:[]};
+try{const s=JSON.parse(localStorage.getItem("clash"));if(s){local.wallet=s.wallet||{};s.p.forEach((q,i)=>{local.p[i].name=q.name;local.p[i].color=q.color})}}catch{}
+let S=local,online=false,db=null,seat=null,cur=null,finishedRound=null;
+const net={p:[fresh("Player 1","#2f7bff"),fresh("Zane","#ff5a4f")],game:{minutes:1,round:0,state:"setup",turn:0},wallet:{},chat:[]};
+const save=()=>{try{localStorage.setItem("clash",JSON.stringify({p:local.p,wallet:local.wallet}))}catch{}};
+const key=n=>encodeURIComponent((n.trim().toLowerCase()||"player")).replace(/[^a-z0-9]/g,"_").slice(0,60);
+const zoints=n=>S.wallet[key(n)]?.z||0;
+const fail=()=>{$("msg").textContent="Could not save online. You may need an invite with permission to interact. Same computer mode still works."};
+
+const queue={};
+function write(path,data){ // one write at a time per document
+ queue[path]=(queue[path]||Promise.resolve()).then(()=>db.doc(path).set(data)).catch(fail);
+}
+const putP=i=>{online?write("players/p"+i,{...S.p[i]}):save()};
+const putG=()=>{if(online)write("game/now",{...S.game})};
+
+for(let i=0;i<2;i++){
+ const s=document.createElement("section");
+ s.innerHTML=`<div class="row">${mouse(i)}<div style="flex:1;min-width:0;display:grid;gap:6px"><input id="name${i}" maxlength="16" aria-label="Player ${i+1} name"><div class="row"><label for="color${i}">Mouse color</label><input type="color" id="color${i}"></div></div></div><div class="mute" id="z${i}"></div><button id="ok${i}"></button><div class="big" id="count${i}">0</div><button class="pad" id="pad${i}">CLICK!</button>`;
+ $("lanes").append(s);
+ const edit=(k,v)=>{S.p[i][k]=v;S.p[i].ok=false;putP(i);draw()};
+ $("name"+i).onchange=e=>edit("name",e.target.value.trim()||"Player "+(i+1));
+ $("color"+i).onchange=e=>edit("color",e.target.value);
+ $("ok"+i).onclick=()=>{S.p[i].ok=!S.p[i].ok;putP(i);draw();maybeStart()};
+ $("pad"+i).onpointerdown=e=>{if(e.button===0&&playing(i)){S.p[i].clicks++;$("count"+i).textContent=S.p[i].clicks}};
+}
+const mine=i=>!online||seat===i;
+function playing(i){return cur&&cur.round===S.game.round&&Date.now()>=cur.go&&Date.now()<cur.end&&mine(i)&&(online||S.game.turn===i)}
+
+function maybeStart(){
+ const g=S.game;
+ if(g.state!=="setup"||!S.p[0].ok||!S.p[1].ok)return;
+ if(online&&seat!==0)return;
+ if(online&&key(S.p[0].name)===key(S.p[1].name)){$("msg").textContent="Pick two different names.";return}
+ Object.assign(g,{state:"running",round:Date.now(),turn:0,startAt:Date.now()});putG();draw();tick();
+}
+function tick(){
+ const g=S.game;
+ if(g.state!=="running"){cur=null;return draw()}
+ const who=online?seat:g.turn;
+ if((!cur||cur.round!==g.round||cur.turn!==g.turn)&&who!==null){
+  // online timers start when each device sees the round; late joiners get the time left
+  const late=online&&Date.now()-g.startAt>15000;
+  const go=late?g.startAt+4000:Date.now()+4000;
+  cur={round:g.round,turn:g.turn,go,end:go+g.minutes*60000,sent:0};
+  const p=S.p[who];Object.assign(p,{clicks:p.round===g.round?p.clicks:0,done:false,round:g.round});putP(who);
+ }
+ if(cur){
+  const p=S.p[who],now=Date.now();
+  if(now>=cur.end&&!p.done){
+   p.done=true;putP(who);
+   if(!online&&g.turn===0){g.turn=1;g.state="next"}
+  }else if(online&&!p.done&&now-cur.sent>1000){cur.sent=now;putP(who)}
+ }
+ const both=S.p.every(p=>p.round===g.round&&p.done);
+ const gaveUp=cur&&Date.now()>cur.end+15000;
+ if(both)finish();
+ draw(gaveUp&&!both);
+}
+function finish(){
+ const g=S.game,[a,b]=S.p;
+ if(finishedRound===g.round)return;
+ const pay=i=>{const me=S.p[i],them=S.p[1-i];return g.minutes*(me.clicks===them.clicks?7:me.clicks>them.clicks?10:4)};
+ for(const i of online?(seat===null?[]:[seat]):[0,1]){
+  const k=key(S.p[i].name),w=S.wallet[k]||{z:0};
+  if(w.last!==g.round){S.wallet[k]={z:w.z+pay(i),last:g.round};if(online)write("wallet/"+k,S.wallet[k])}
+ }
+ finishedRound=g.round;
+ S.result=(a.clicks===b.clicks?"It's a tie!":(a.clicks>b.clicks?a:b).name+" wins!")+` ${a.name} +${pay(0)} Zoints, ${b.name} +${pay(1)} Zoints.`;
+ g.state="setup";S.p.forEach(p=>p.ok=false);
+ if(online){if(seat!==null)putP(seat);if(seat===0)putG()}else save();
+}
+function draw(waiting){
+ const g=S.game,setup=g.state==="setup",now=Date.now();
+ S.p.forEach((p,i)=>{
+  const n=$("name"+i),c=$("color"+i),z=zoints(p.name);
+  if(document.activeElement!==n)n.value=p.name;
+  c.value=p.color;n.disabled=c.disabled=!setup||!mine(i);
+  $("body"+i).setAttribute("fill",z>=100?`url(#rb${i})`:z>=30?"#ffc21c":p.color);
+  $("crown"+i).style.display=z>=200?"":"none";
+  $("z"+i).textContent=z+" Zoints";
+  $("ok"+i).textContent=p.ok?"OK! ✓ (tap to undo)":"I'm OK with this";
+  $("ok"+i).setAttribute("aria-pressed",p.ok);$("ok"+i).disabled=!setup||!mine(i);
+  $("count"+i).textContent=p.clicks;
+  $("pad"+i).style.borderColor=p.color;$("pad"+i).disabled=!playing(i);
+  $("who").options[i].textContent=p.name;
+ });
+ $("time").value=g.minutes;$("time").disabled=!setup||(online&&seat===null);
+ $("reset").hidden=setup||(online&&seat===null);
+ let left=g.minutes*60,msg=setup?(S.result?S.result+" ":"")+"Both players press OK to start.":"";
+ if(g.state==="next")msg=`${S.p[1].name}, your turn. Press the button when ready.`;
+ if(g.state==="running"&&cur){
+  left=Math.max(0,Math.ceil((cur.end-Math.max(now,cur.go))/1000));
+  msg=now<cur.go?"Get ready... "+Math.ceil((cur.go-now)/1000):left?(online?"GO!":S.p[g.turn].name+", GO!"):"Time! Waiting for the other score.";
+  if(waiting)msg="The other score has not arrived. Press Stop and reset to play again.";
+ }
+ if(online&&seat===null)msg="Choose if you are Player 1 or Player 2.";
+ $("clock").textContent=Math.floor(left/60)+":"+String(left%60).padStart(2,"0");
+ const m=$("msg");
+ if(m.dataset.m!==msg){m.dataset.m=msg;m.textContent=msg;if(g.state==="next"){const b=document.createElement("button");b.className="go";b.textContent="Start my turn";b.onclick=()=>{g.state="running";tick()};m.append(b)}}
+}
+function drawChat(){$("log").replaceChildren(...S.chat.map(c=>{const d=document.createElement("div"),b=document.createElement("b");b.textContent=c.name+": ";d.append(b,c.text);return d}));$("log").scrollTop=1e6}
+const words=()=>$("text").value.trim().split(/\s+/).filter(Boolean);
+$("text").oninput=()=>{const w=words();if(w.length>30)$("text").value=w.slice(0,30).join(" ");$("words").textContent=Math.max(0,30-w.length)+" words left"};
+$("chat").onsubmit=e=>{e.preventDefault();const t=$("text").value.trim();if(!t)return;if(online&&seat===null)return;
+ const m={name:S.p[online?seat:+$("who").value].name,text:t,at:Date.now()};$("text").value="";$("words").textContent="30 words left";
+ if(online)db.collection("chat").doc("m"+m.at+"_"+seat).set(m).catch(fail);else{S.chat.push(m);drawChat()}};
+$("time").onchange=e=>{S.game.minutes=+e.target.value;S.p.forEach((p,i)=>{p.ok=false;if(mine(i))putP(i)});putG();draw()};
+$("reset").onclick=()=>{Object.assign(S.game,{state:"setup",turn:0});cur=null;S.result="";S.p.forEach((p,i)=>{p.ok=false;p.clicks=0;if(mine(i))putP(i)});putG();draw()};
+function mode(o){
+ if(S.game.state!=="setup")$("reset").onclick();
+ online=o;S=o?net:local;cur=null;
+ $("mOnline").setAttribute("aria-pressed",o);$("mLocal").setAttribute("aria-pressed",!o);
+ $("seatRow").hidden=!o;$("who").hidden=o;$("msg").dataset.m="";draw();drawChat();
+}
+$("mLocal").onclick=()=>mode(false);$("mOnline").onclick=()=>mode(true);
+[0,1].forEach(i=>$("s"+i).onclick=()=>{seat=i;$("s0").setAttribute("aria-pressed",i===0);$("s1").setAttribute("aria-pressed",i===1);draw();maybeStart()});
+draw();setInterval(()=>{if(S.game.state==="running")tick()},100);
+
+(async()=>{
+ db=await window.claude?.use?.("db");
+ if(!db)return;
+ $("mOnline").disabled=false;
+ [0,1].forEach(i=>db.doc("players/p"+i).onSnapshot(s=>{
+  if(!s.exists)return;const d={...s.data()};
+  if(seat===i&&d.round===net.p[i].round)d.clicks=Math.max(d.clicks,net.p[i].clicks);
+  net.p[i]=d;if(online){if(net.game.round&&net.p.every(p=>p.round===net.game.round&&p.done))finish();draw();maybeStart()}
+ },fail));
+ db.doc("game/now").onSnapshot(s=>{
+  if(!s.exists)return;const before=net.game,d={...s.data()};net.game=d;
+  if(before.state==="running"&&d.state==="setup"){
+   if(online&&net.p.every(p=>p.round===before.round&&p.done)){net.game=before;finish();net.game=d}
+   cur=null;if(seat!==null){net.p[seat].ok=false;if(online)putP(seat)}
+  }
+  if(online)draw();
+ },fail);
+ db.collection("wallet").onSnapshot(q=>{q.docs.forEach(d=>net.wallet[d.id]={...d.data()});if(online)draw()},fail);
+ db.collection("chat").orderBy("at","desc").limit(30).onSnapshot(q=>{net.chat=q.docs.map(d=>d.data()).reverse();if(online)drawChat()},fail);
+})();
+</script>
+<script>
+const room=new URLSearchParams(location.search).get("room");
+const bar=document.createElement("section");
+bar.innerHTML='<h2>Play on two devices</h2><div class="row"><button type="button" class="go" id="invite">Invite a friend</button><input id="link" readonly hidden style="flex:1" aria-label="Invite link"><button type="button" id="copy" hidden>Copy link</button></div><div id="net" role="status"></div>';
+document.querySelector("main section").before(bar);
+const say=t=>$("net").textContent=t;
+$("mOnline").parentElement.hidden=true;
+function join(c,n){
+ conn=c;
+ c.on("open",()=>{
+  mode(true);$("s"+n).onclick();$("seatRow").hidden=true;
+  say("Connected! You are Player "+(n+1)+".");
+  for(const [path,data] of store)c.send({path,data});
+  putP(n);
+ });
+ c.on("data",m=>{if(typeof m?.path==="string"&&m.data)put(m.path,m.data,true)});
+ c.on("close",()=>say("The other player disconnected. Reload the page to reconnect."));
+}
+function host(){
+ $("invite").disabled=true;say("Making your invite link...");
+ const peer=new Peer();
+ peer.on("open",id=>{$("link").value=location.origin+location.pathname+"?room="+id;$("link").hidden=$("copy").hidden=false;say("Send this link to your friend and keep this page open. You are Player 1.")});
+ peer.on("connection",c=>{if(conn?.open)c.on("open",()=>c.close());else join(c,0)});
+ peer.on("error",()=>{say("Could not connect. Reload and try again.")});
+}
+$("invite").onclick=host;
+$("copy").onclick=()=>navigator.clipboard.writeText($("link").value).then(()=>say("Link copied."),()=>$("link").select());
+if(room){
+ $("invite").hidden=true;say("Joining the game...");
+ const peer=new Peer();
+ peer.on("open",()=>join(peer.connect(room,{reliable:true}),1));
+ peer.on("error",()=>say("Could not join. Ask for a new link and keep both pages open."));
+}
+</script>
